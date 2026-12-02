@@ -68,7 +68,7 @@ jobs:
           fi
           chmod 600 bundle-signing.key
 
-      - name: Inspect template structure and port Morphe dev patches
+      - name: Port Morphe dev patches and update bundle metadata
         run: |
           python3 - <<'EOF'
           import pathlib
@@ -77,11 +77,16 @@ jobs:
 
           morphe_root = pathlib.Path("morphe-src")
           template_root = pathlib.Path("template")
-          example_app = template_root / "apps" / "example"
 
-          print("Template top-level entries:", [p.name for p in template_root.iterdir()])
-          if example_app.exists():
-              print("apps/example files:", [str(p.relative_to(example_app)) for p in example_app.rglob("*") if p.is_file()])
+          # تحديث اسم الحزمة في manifest.toml و settings.gradle.kts إن وُجد example-patches
+          for cfg_name in ["manifest.toml", "settings.gradle.kts"]:
+              cfg_path = template_root / cfg_name
+              if cfg_path.exists():
+                  txt = cfg_path.read_text(encoding="utf-8")
+                  txt_new = txt.replace("example-patches", "morphe-dev-patches")
+                  if txt_new != txt:
+                      cfg_path.write_text(txt_new, encoding="utf-8")
+                      print(f"Updated bundle name in {cfg_name}")
 
           candidate_roots = [
               morphe_root / "patches" / "src" / "main" / "kotlin",
@@ -95,8 +100,10 @@ jobs:
           if not kt_files:
               raise RuntimeError("No .kt files found in Morphe patches source")
 
+          example_app = template_root / "apps" / "example"
           apps_found = set()
           count = 0
+
           for kt_file in kt_files:
               rel = kt_file.relative_to(src_kotlin)
               parts = list(rel.parts)
@@ -116,7 +123,6 @@ jobs:
               dest_file.write_text(content, encoding="utf-8")
               count += 1
 
-          # نسخ ملفات التعريف غير الـ Kotlin من apps/example إن وجدت لتوفير بنية التطبيق المطلوبة
           if example_app.exists():
               for app_name in sorted(apps_found):
                   target_app = template_root / "apps" / app_name
@@ -127,7 +133,6 @@ jobs:
                           if not dest_meta.exists():
                               dest_meta.parent.mkdir(parents=True, exist_ok=True)
                               shutil.copy2(meta_file, dest_meta)
-
               shutil.rmtree(example_app)
 
           print(f"Ported {count} Kotlin files across apps: {sorted(apps_found)}")
@@ -149,30 +154,12 @@ jobs:
           git tag -f "$TAG"
           git push -f origin "refs/tags/$TAG"
 
-          ./gradlew stageBundle -PreleaseTag="$TAG" --no-daemon || true
-          echo "Staged files in build/reseam/stage:"
-          find build/reseam/stage -maxdepth 4 2>/dev/null || true
-
           ./gradlew bundle -PreleaseTag="$TAG" --no-daemon
+
+          echo "=== Inspecting built bundle patches ==="
+          "$RESEAM_BIN" bundle list --json build/reseam/*.reseam || true
 
       - name: Publish the release via Reseam CLI
         working-directory: template
         run: |
           "$RESEAM_BIN" release patches build/reseam/*.reseam --tag "${{ env.RELEASE_TAG }}"
-
-      - name: Update the patch list in the README
-        working-directory: template
-        env:
-          BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          if [[ -f ".github/scripts/patch-list.mjs" ]]; then
-            "$RESEAM_BIN" bundle list --json build/reseam/*.reseam > build/patch-list.json
-            git checkout "$BRANCH"
-            node .github/scripts/patch-list.mjs build/patch-list.json README.md
-            git diff --quiet README.md && exit 0
-            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              commit -m "docs: update the patch list for ${{ env.RELEASE_TAG }}" README.md
-            git push origin "$BRANCH"
-          else
-            echo "Skipping README patch list update (.github/scripts/patch-list.mjs not found)"
-          fi

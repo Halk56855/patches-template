@@ -68,7 +68,7 @@ jobs:
           fi
           chmod 600 bundle-signing.key
 
-      - name: Port Kotlin patch sources from Morphe dev to template
+      - name: Inspect template structure and port Morphe dev patches
         run: |
           python3 - <<'EOF'
           import pathlib
@@ -77,6 +77,11 @@ jobs:
 
           morphe_root = pathlib.Path("morphe-src")
           template_root = pathlib.Path("template")
+          example_app = template_root / "apps" / "example"
+
+          print("Template top-level entries:", [p.name for p in template_root.iterdir()])
+          if example_app.exists():
+              print("apps/example files:", [str(p.relative_to(example_app)) for p in example_app.rglob("*") if p.is_file()])
 
           candidate_roots = [
               morphe_root / "patches" / "src" / "main" / "kotlin",
@@ -86,14 +91,11 @@ jobs:
           if not src_kotlin:
               raise RuntimeError("Could not locate Kotlin patches source in MorpheApp/morphe-patches")
 
-          example_app = template_root / "apps" / "example"
-          if example_app.exists():
-              shutil.rmtree(example_app)
-
           kt_files = sorted(src_kotlin.rglob("*.kt"))
           if not kt_files:
               raise RuntimeError("No .kt files found in Morphe patches source")
 
+          apps_found = set()
           count = 0
           for kt_file in kt_files:
               rel = kt_file.relative_to(src_kotlin)
@@ -105,6 +107,7 @@ jobs:
                   if idx + 1 < len(parts) - 1:
                       app_name = parts[idx + 1]
 
+              apps_found.add(app_name)
               dest_file = template_root / "apps" / app_name / "src" / "main" / "kotlin" / rel
               dest_file.parent.mkdir(parents=True, exist_ok=True)
 
@@ -113,7 +116,21 @@ jobs:
               dest_file.write_text(content, encoding="utf-8")
               count += 1
 
-          print(f"Ported {count} Kotlin patch files from Morphe dev")
+          # نسخ ملفات التعريف غير الـ Kotlin من apps/example إن وجدت لتوفير بنية التطبيق المطلوبة
+          if example_app.exists():
+              for app_name in sorted(apps_found):
+                  target_app = template_root / "apps" / app_name
+                  for meta_file in example_app.rglob("*"):
+                      if meta_file.is_file() and meta_file.suffix != ".kt":
+                          rel_meta = meta_file.relative_to(example_app)
+                          dest_meta = target_app / rel_meta
+                          if not dest_meta.exists():
+                              dest_meta.parent.mkdir(parents=True, exist_ok=True)
+                              shutil.copy2(meta_file, dest_meta)
+
+              shutil.rmtree(example_app)
+
+          print(f"Ported {count} Kotlin files across apps: {sorted(apps_found)}")
           EOF
 
       - name: Prepare tag and build bundle
@@ -131,6 +148,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f "$TAG"
           git push -f origin "refs/tags/$TAG"
+
+          ./gradlew stageBundle -PreleaseTag="$TAG" --no-daemon || true
+          echo "Staged files in build/reseam/stage:"
+          find build/reseam/stage -maxdepth 4 2>/dev/null || true
 
           ./gradlew bundle -PreleaseTag="$TAG" --no-daemon
 

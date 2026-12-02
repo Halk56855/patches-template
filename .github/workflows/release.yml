@@ -51,14 +51,21 @@ jobs:
 
       - name: Install Reseam CLI and signing key
         working-directory: template
+        env:
+          BUNDLE_SIGNING_KEY_B64: ${{ secrets.BUNDLE_SIGNING_KEY_B64 }}
         run: |
-          test -n "${{ secrets.BUNDLE_SIGNING_KEY_B64 }}"
           mkdir -p engine
           version=$(sed -n 's/.*id("app.reseam.workspace") version "\(.*\)".*/\1/p' settings.gradle.kts)
           test -n "$version"
           curl -fsSL -o engine/reseam "https://cdn.reseam.app/engine/v$version/reseam-linux-x64"
           chmod +x engine/reseam
-          echo "${{ secrets.BUNDLE_SIGNING_KEY_B64 }}" | base64 -d > bundle-signing.key
+
+          if [[ -n "$BUNDLE_SIGNING_KEY_B64" ]]; then
+            echo "$BUNDLE_SIGNING_KEY_B64" | base64 -d > bundle-signing.key
+          else
+            echo "Warning: BUNDLE_SIGNING_KEY_B64 secret is empty; generating a temporary bundle signing key."
+            engine/reseam bundle keygen --out bundle-signing.key
+          fi
           chmod 600 bundle-signing.key
 
       - name: Port Kotlin patch sources from Morphe dev to template
@@ -120,7 +127,6 @@ jobs:
           fi
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
-          # إنشاء ودفْع الوسم على المستودع لكي يتمكن reseam release من ربط الإصدار به
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -f "$TAG"

@@ -1,4 +1,4 @@
-name: Build Morphe dev as Reseam (.reseam)
+name: Build Morphe YouTube (dev) as Reseam (.reseam)
 
 on:
   schedule:
@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       morphe_ref:
-        description: 'Ref in MorpheApp/morphe-patches (default: dev)'
+        description: 'Ref in MorpheApp/morphe-patches for YouTube (default: dev)'
         required: false
         default: 'dev'
 
@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-youtube-reseam:
     runs-on: ${{ vars.RUNNER || 'ubuntu-latest' }}
     env:
       RESEAM_BIN: ${{ github.workspace }}/template/engine/reseam
@@ -68,7 +68,7 @@ jobs:
           fi
           chmod 600 bundle-signing.key
 
-      - name: Port Morphe dev patches and update bundle metadata
+      - name: Port YouTube patches only from Morphe dev
         run: |
           python3 - <<'EOF'
           import pathlib
@@ -77,16 +77,15 @@ jobs:
 
           morphe_root = pathlib.Path("morphe-src")
           template_root = pathlib.Path("template")
+          example_app = template_root / "apps" / "example"
 
-          # تحديث اسم الحزمة في manifest.toml و settings.gradle.kts إن وُجد example-patches
-          for cfg_name in ["manifest.toml", "settings.gradle.kts"]:
-              cfg_path = template_root / cfg_name
-              if cfg_path.exists():
-                  txt = cfg_path.read_text(encoding="utf-8")
-                  txt_new = txt.replace("example-patches", "morphe-dev-patches")
-                  if txt_new != txt:
-                      cfg_path.write_text(txt_new, encoding="utf-8")
-                      print(f"Updated bundle name in {cfg_name}")
+          manifest_path = template_root / "manifest.toml"
+          if manifest_path.exists():
+              m_txt = manifest_path.read_text(encoding="utf-8")
+              m_txt = m_txt.replace("example-patches", "morphe-youtube-dev-patches")
+              m_txt = m_txt.replace("Example patches for Reseam", "Morphe YouTube (dev) patches for Reseam")
+              m_txt = m_txt.replace("Your Name", "Halk56855")
+              manifest_path.write_text(m_txt, encoding="utf-8")
 
           candidate_roots = [
               morphe_root / "patches" / "src" / "main" / "kotlin",
@@ -96,56 +95,58 @@ jobs:
           if not src_kotlin:
               raise RuntimeError("Could not locate Kotlin patches source in MorpheApp/morphe-patches")
 
-          kt_files = sorted(src_kotlin.rglob("*.kt"))
-          if not kt_files:
-              raise RuntimeError("No .kt files found in Morphe patches source")
+          # تصفية ملفات YouTube فقط (واستبعاد youtube.music أو أي تطبيق آخر)
+          yt_files = []
+          for kt_file in sorted(src_kotlin.rglob("*.kt")):
+              parts_lower = [p.lower() for p in kt_file.relative_to(src_kotlin).parts]
+              if "youtube" in parts_lower and "music" not in parts_lower:
+                  yt_files.append(kt_file)
 
-          example_app = template_root / "apps" / "example"
-          apps_found = set()
-          count = 0
+          if not yt_files:
+              raise RuntimeError("No YouTube Kotlin patch files found in MorpheApp/morphe-patches")
 
-          for kt_file in kt_files:
+          yt_target_root = template_root / "apps" / "youtube"
+          if yt_target_root.exists():
+              shutil.rmtree(yt_target_root)
+
+          # نسخ ملفات البنية غير الـ Kotlin من example إن وجدت
+          if example_app.exists():
+              for meta_file in example_app.rglob("*"):
+                  if meta_file.is_file() and meta_file.suffix != ".kt":
+                      rel_meta = meta_file.relative_to(example_app)
+                      dest_meta = yt_target_root / rel_meta
+                      dest_meta.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copy2(meta_file, dest_meta)
+
+          # استخراج قالب باتش مرجعي من example إن وجد
+          example_kt = next(example_app.rglob("*.kt"), None) if example_app.exists() else None
+          if example_kt:
+              print("Reference example patch:\n" + example_kt.read_text(encoding="utf-8")[:1500])
+
+          for kt_file in yt_files:
               rel = kt_file.relative_to(src_kotlin)
-              parts = list(rel.parts)
-
-              app_name = "morphe"
-              if "patches" in parts:
-                  idx = parts.index("patches")
-                  if idx + 1 < len(parts) - 1:
-                      app_name = parts[idx + 1]
-
-              apps_found.add(app_name)
-              dest_file = template_root / "apps" / app_name / "src" / "main" / "kotlin" / rel
+              dest_file = yt_target_root / "src" / "main" / "kotlin" / rel
               dest_file.parent.mkdir(parents=True, exist_ok=True)
 
               content = kt_file.read_text(encoding="utf-8")
               content = re.sub(r"\bapp\.morphe\b", "app.reseam", content)
+              content = re.sub(r"\bmorphe\.patches\b", "reseam.patches", content)
               dest_file.write_text(content, encoding="utf-8")
-              count += 1
 
           if example_app.exists():
-              for app_name in sorted(apps_found):
-                  target_app = template_root / "apps" / app_name
-                  for meta_file in example_app.rglob("*"):
-                      if meta_file.is_file() and meta_file.suffix != ".kt":
-                          rel_meta = meta_file.relative_to(example_app)
-                          dest_meta = target_app / rel_meta
-                          if not dest_meta.exists():
-                              dest_meta.parent.mkdir(parents=True, exist_ok=True)
-                              shutil.copy2(meta_file, dest_meta)
               shutil.rmtree(example_app)
 
-          print(f"Ported {count} Kotlin files across apps: {sorted(apps_found)}")
+          print(f"Ported {len(yt_files)} YouTube-only Kotlin files into template/apps/youtube")
           EOF
 
-      - name: Prepare tag and build bundle
+      - name: Prepare tag and build YouTube bundle
         working-directory: template
         run: |
           REF_NAME="${{ github.event.inputs.morphe_ref || 'dev' }}"
           if [[ "$REF_NAME" == "dev" ]]; then
-            TAG="v0.0.0-dev.${GITHUB_RUN_NUMBER}"
+            TAG="v0.0.0-yt-dev.${GITHUB_RUN_NUMBER}"
           else
-            TAG="v1.0.0-${GITHUB_RUN_NUMBER}"
+            TAG="v1.0.0-yt-${GITHUB_RUN_NUMBER}"
           fi
           echo "RELEASE_TAG=$TAG" >> $GITHUB_ENV
 
@@ -156,7 +157,7 @@ jobs:
 
           ./gradlew bundle -PreleaseTag="$TAG" --no-daemon
 
-          echo "=== Inspecting built bundle patches ==="
+          echo "=== Inspecting built YouTube bundle patches ==="
           "$RESEAM_BIN" bundle list --json build/reseam/*.reseam || true
 
       - name: Publish the release via Reseam CLI
